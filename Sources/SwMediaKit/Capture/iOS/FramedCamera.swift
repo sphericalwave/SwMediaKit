@@ -9,6 +9,7 @@
 //  crop, Retake goes back, Use Photo hands it over. No separate crop screen.
 //  Rear lenses show as Camera-app zoom buttons (.5 / 1× / 2×) above the
 //  shutter; it opens on the last one used (see `CameraLensSet.initial`).
+//  A volume button takes the shot too, as in the Camera app (iOS 18+).
 //
 //  Built on `AVCaptureSession` because `UIImagePickerController` can't frame
 //  its viewfinder or its output.
@@ -17,6 +18,7 @@
 #if os(iOS)
 import SwiftUI
 import AVFoundation
+import AVKit
 
 struct FramedCamera: View {
     let shape: CropShape
@@ -49,44 +51,51 @@ struct FramedCamera: View {
     }
 
     private var viewfinder: some View {
-        GeometryReader { geo in
-            let size = geo.size
-            let insets = geo.safeAreaInsets
-            // Clear of the close button above and the shutter (and lens
-            // buttons) below.
-            let bottom: CGFloat = camera.lenses.offersChoice ? 200 : 140
-            let area = CGRect(x: 0, y: insets.top + 64,
-                              width: size.width,
-                              height: max(0, size.height - insets.top - insets.bottom - 64 - bottom))
-            let frame = CameraFraming.viewfinder(aspect: shape.aspect(for: .zero), in: area, margin: 12)
-            ZStack {
-                if camera.state == .running {
-                    CameraPreview(session: camera.session, deviceID: camera.deviceID)
-                        .blur(radius: camera.switching ? 16 : 0)
-                        .animation(.easeInOut(duration: 0.2), value: camera.switching)
-                    Path { path in
-                        path.addRect(CGRect(origin: .zero, size: size))
-                        path.addRect(frame)
-                    }
-                    .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
-                    .allowsHitTesting(false)
-                    Rectangle()
-                        .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
-                        .frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY)
+        // The outer reader keeps the safe area so the controls clear the
+        // status bar and home indicator; the inner one fills the screen.
+        GeometryReader { outer in
+            let insets = outer.safeAreaInsets
+            GeometryReader { geo in
+                let size = geo.size
+                // Clear of the close button above and the shutter (and lens
+                // buttons) below.
+                let bottom: CGFloat = camera.lenses.offersChoice ? 200 : 140
+                let area = CGRect(x: 0, y: insets.top + 64,
+                                  width: size.width,
+                                  height: max(0, size.height - insets.top - insets.bottom - 64 - bottom))
+                let frame = CameraFraming.viewfinder(aspect: shape.aspect(for: .zero), in: area, margin: 12)
+                ZStack {
+                    if camera.state == .running {
+                        CameraPreview(session: camera.session, deviceID: camera.deviceID)
+                            .blur(radius: camera.switching ? 16 : 0)
+                            .animation(.easeInOut(duration: 0.2), value: camera.switching)
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: size))
+                            path.addRect(frame)
+                        }
+                        .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
                         .allowsHitTesting(false)
-                } else {
-                    unavailableMessage
-                        .frame(width: size.width, height: size.height)
+                        Rectangle()
+                            .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                            .allowsHitTesting(false)
+                    } else {
+                        unavailableMessage
+                            .frame(width: size.width, height: size.height)
+                    }
+                    if flash {
+                        Color.white.opacity(0.7).allowsHitTesting(false)
+                    }
+                    controls(insets: insets, frame: frame, previewSize: size)
                 }
-                if flash {
-                    Color.white.opacity(0.7).allowsHitTesting(false)
-                }
-                controls(insets: insets, frame: frame, previewSize: size)
+                .ignoresSafeArea()
+                .modifier(VolumeShutter(isEnabled: camera.state == .running) {
+                    if !processing { shoot(frame: frame, previewSize: size) }
+                })
             }
             .ignoresSafeArea()
         }
-        .ignoresSafeArea()
     }
 
     @ViewBuilder
@@ -209,6 +218,23 @@ struct FramedCamera: View {
                 review = session
             }
             processing = false
+        }
+    }
+}
+
+/// Volume up or down takes the photo, like the Camera app. Only while the
+/// viewfinder is up; the review screen leaves the buttons to set the volume.
+private struct VolumeShutter: ViewModifier {
+    let isEnabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onCameraCaptureEvent(isEnabled: isEnabled) { event in
+                if event.phase == .ended { action() }
+            }
+        } else {
+            content
         }
     }
 }
